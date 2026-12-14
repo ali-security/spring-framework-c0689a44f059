@@ -32,7 +32,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
+import org.springframework.web.context.support.ServletContextResource;
 import org.springframework.web.servlet.handler.PathPatternsTestUtils;
+import org.springframework.web.testfixture.servlet.MockServletContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -145,6 +147,47 @@ class PathResourceLookupFunctionTests {
 		Optional<Resource> result = function.apply(initRequest("GET", "/resources/" + path));
 		assertThat(result).isPresent();
 		assertThat(result.get().getFile()).isEqualTo(staticDir.resolve(" śpřìńġ.txt").toFile());
+	}
+
+	@ParameterizedTest  // CVE-2024-38816
+	@ValueSource(strings = {
+			"%2F%2F..%2Fsecret.txt",
+			"sub%2F%2F..%2F..%2Fsecret.txt",
+			"sub/%2F../../secret.txt",
+			"%5C%5C..%5Csecret.txt",
+			"sub%5C%5C..%5C..%5Csecret.txt"
+	})
+	void fileSystemResourceLocationWithTraversalRevealedByDecodingSeparators(
+			String path, @TempDir Path tempDir) throws Exception {
+
+		// Duplicate (back)slashes revealed by decoding must not swallow ".." segments
+		// while validating, since the file system collapses them and the path would
+		// then escape the location.
+		Path staticDir = Files.createDirectories(tempDir.resolve("static"));
+		Files.createDirectories(staticDir.resolve("sub"));
+		Files.write(tempDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**",
+				new FileSystemResource(staticDir.toString() + "/"));
+
+		Optional<Resource> result = function.apply(initRequest("GET", "/resources/" + path));
+		assertThat(result).isNotPresent();
+	}
+
+	@Test  // CVE-2024-38816
+	void servletContextResourceLocation(@TempDir Path tempDir) throws Exception {
+		Path staticDir = Files.createDirectories(tempDir.resolve("static"));
+		Files.write(staticDir.resolve("response.txt"), "file".getBytes(StandardCharsets.UTF_8));
+		Files.write(tempDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
+		MockServletContext servletContext = new MockServletContext("file:" + tempDir);
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**",
+				new ServletContextResource(servletContext, "/static/"));
+
+		Optional<Resource> result = function.apply(initRequest("GET", "/resources/response.txt"));
+		assertThat(result).isPresent();
+		assertThat(((ServletContextResource) result.get()).getPath()).isEqualTo("/static/response.txt");
+
+		result = function.apply(initRequest("GET", "/resources/%2F%2F..%2Fsecret.txt"));
+		assertThat(result).isNotPresent();
 	}
 
 	private ServerRequest initRequest(String httpMethod, String requestUri) {

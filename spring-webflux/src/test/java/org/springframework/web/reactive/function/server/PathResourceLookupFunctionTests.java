@@ -18,15 +18,24 @@ package org.springframework.web.reactive.function.server;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
+import org.springframework.http.HttpMethod;
 import org.springframework.web.testfixture.http.server.reactive.MockServerHttpRequest;
 import org.springframework.web.testfixture.server.MockServerWebExchange;
 
@@ -115,6 +124,58 @@ public class PathResourceLookupFunctionTests {
 				.expectNextMatches(resource -> {
 					try {
 						return defaultResource.getFile().equals(resource.getFile());
+					}
+					catch (IOException ex) {
+						return false;
+					}
+				})
+				.expectComplete()
+				.verify();
+	}
+
+	@ParameterizedTest  // CVE-2024-38816
+	@ValueSource(strings = {
+			"%2F%2F..%2Fsecret.txt",
+			"sub%2F%2F..%2F..%2Fsecret.txt",
+			"sub/%2F../../secret.txt",
+			"%5C%5C..%5Csecret.txt",
+			"sub%5C%5C..%5C..%5Csecret.txt"
+	})
+	public void fileSystemResourceLocationWithTraversalRevealedByDecodingSeparators(
+			String path, @TempDir Path tempDir) throws Exception {
+
+		// Duplicate (back)slashes revealed by decoding must not swallow ".." segments
+		// while validating, since the file system collapses them and the path would
+		// then escape the location.
+		Path staticDir = Files.createDirectories(tempDir.resolve("static"));
+		Files.createDirectories(staticDir.resolve("sub"));
+		Files.write(tempDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**",
+				new FileSystemResource(staticDir.toString() + "/"));
+
+		MockServerHttpRequest mockRequest = MockServerHttpRequest.method(HttpMethod.GET,
+				URI.create("https://localhost/resources/" + path)).build();
+		ServerRequest request = new DefaultServerRequest(MockServerWebExchange.from(mockRequest), Collections.emptyList());
+		StepVerifier.create(function.apply(request))
+				.expectComplete()
+				.verify();
+	}
+
+	@Test  // CVE-2024-38816
+	public void fileSystemResourceLocationWithEncodedFilename(@TempDir Path tempDir) throws Exception {
+		Path staticDir = Files.createDirectories(tempDir.resolve("static"));
+		File expected = Files.write(Files.createDirectories(staticDir.resolve("sub")).resolve("file name.txt"),
+				"file".getBytes(StandardCharsets.UTF_8)).toFile();
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**",
+				new FileSystemResource(staticDir.toString() + "/"));
+
+		MockServerHttpRequest mockRequest = MockServerHttpRequest.method(HttpMethod.GET,
+				URI.create("https://localhost/resources/sub/file%20name.txt")).build();
+		ServerRequest request = new DefaultServerRequest(MockServerWebExchange.from(mockRequest), Collections.emptyList());
+		StepVerifier.create(function.apply(request))
+				.expectNextMatches(resource -> {
+					try {
+						return expected.equals(resource.getFile());
 					}
 					catch (IOException ex) {
 						return false;
