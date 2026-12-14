@@ -17,13 +17,20 @@
 package org.springframework.web.servlet.function;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Optional;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.web.servlet.handler.PathPatternsTestUtils;
 
@@ -94,6 +101,50 @@ class PathResourceLookupFunctionTests {
 		assertThat(result.isPresent()).isTrue();
 
 		assertThat(result.get().getFile()).isEqualTo(defaultResource.getFile());
+	}
+
+	@ParameterizedTest  // CVE-2025-41242
+	@ValueSource(strings = {
+			"ĮĮįsecret%2Etxt",
+			"sub/../%25C4%25AE%25C4%25AE%25C4%25AFsecret%25252Etxt",
+			"sub/%2e%2e/%25C4%25AE%25C4%25AE%25C4%25AFsecret%25252Etxt",
+			"%C4%AE%C4%AE%C4%AFsecret%252Etxt",
+			"ōŅŔŁĭŉŎņ/secret.tx%74",
+			"ŗŅłĭŉŎņ/secret.tx%74"
+	})
+	void fileSystemResourceLocationWithTraversalRevealedByDecodingNonAsciiCharacters(
+			String path, @TempDir Path tempDir) throws Exception {
+
+		// U+012E and U+012F must not be truncated to '.' and '/', and other non-ASCII
+		// characters must not be truncated into "META-INF" or "WEB-INF" while decoding
+		// the path for the location.
+		Path staticDir = Files.createDirectories(tempDir.resolve("static"));
+		Files.write(tempDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
+		Files.write(Files.createDirectories(staticDir.resolve("META-INF")).resolve("secret.txt"),
+				"secret".getBytes(StandardCharsets.UTF_8));
+		Files.write(Files.createDirectories(staticDir.resolve("WEB-INF")).resolve("secret.txt"),
+				"secret".getBytes(StandardCharsets.UTF_8));
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**",
+				new FileSystemResource(staticDir.toString() + "/"));
+
+		Optional<Resource> result = function.apply(initRequest("GET", "/resources/" + path));
+		assertThat(result).isNotPresent();
+	}
+
+	@ParameterizedTest  // CVE-2025-41242
+	@ValueSource(strings = {
+			"%20śpřìńġ.txt",
+			"%20%C5%9Bp%C5%99%C3%AC%C5%84%C4%A1.txt"
+	})
+	void fileSystemResourceLocationWithEncodedNonAsciiFilename(String path, @TempDir Path tempDir) throws Exception {
+		Path staticDir = Files.createDirectories(tempDir.resolve("static"));
+		Files.write(staticDir.resolve(" śpřìńġ.txt"), "file".getBytes(StandardCharsets.UTF_8));
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**",
+				new FileSystemResource(staticDir.toString() + "/"));
+
+		Optional<Resource> result = function.apply(initRequest("GET", "/resources/" + path));
+		assertThat(result).isPresent();
+		assertThat(result.get().getFile()).isEqualTo(staticDir.resolve(" śpřìńġ.txt").toFile());
 	}
 
 	private ServerRequest initRequest(String httpMethod, String requestUri) {
