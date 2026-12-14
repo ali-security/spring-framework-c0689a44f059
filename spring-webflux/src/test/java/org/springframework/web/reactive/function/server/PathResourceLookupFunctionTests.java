@@ -104,6 +104,54 @@ public class PathResourceLookupFunctionTests {
 				.verify();
 	}
 
+	@Test  // gh-33689
+	public void encodedPathWithinLocation() throws Exception {
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", fileSystemLocation());
+		Mono<Resource> result = function.apply(initRequest("/resources/response.txt"));
+
+		File expected = new ClassPathResource("child/response.txt", getClass()).getFile().getCanonicalFile();
+		StepVerifier.create(result)
+				.expectNextMatches(resource -> {
+					try {
+						return expected.equals(resource.getFile().getCanonicalFile());
+					}
+					catch (IOException ex) {
+						return false;
+					}
+				})
+				.expectComplete()
+				.verify();
+	}
+
+	@ParameterizedTest  // gh-33689
+	@ValueSource(strings = {
+			"..%2Fresponse.txt",
+			"%2E%2E%2Fresponse.txt",
+			"test%2F..%2F..%2Fresponse.txt",
+			"..%252Fresponse.txt",
+			"%252E%252E%252Fresponse.txt",
+			"%2E%2E%252Fresponse.txt",
+			"%2F%2F%2E%2E%2F%2F%2E%2E%2Fserver%2Fresponse.txt"
+	})
+	public void encodedTraversalPathIsRejected(String requestPath) throws Exception {
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", fileSystemLocation());
+		Mono<Resource> result = function.apply(initRequest("/resources/" + requestPath));
+
+		StepVerifier.create(result).expectComplete().verify();
+	}
+
+	private static Resource fileSystemLocation() throws Exception {
+		File dir = new ClassPathResource("org/springframework/web/reactive/function/server/child/").getFile();
+		return new FileSystemResource(dir.getPath() + "/");
+	}
+
+	private static ServerRequest initRequest(String requestUri) {
+		// Use the URI variant: the String variant re-encodes, and these tests rely on the raw path
+		MockServerHttpRequest mockRequest =
+				MockServerHttpRequest.method(HttpMethod.GET, URI.create("https://localhost" + requestUri)).build();
+		return new DefaultServerRequest(MockServerWebExchange.from(mockRequest), Collections.emptyList());
+	}
+
 	@Test
 	public void composeResourceLookupFunction() throws Exception {
 		ClassPathResource defaultResource = new ClassPathResource("response.txt", getClass());
